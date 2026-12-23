@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Big Letters</title>
+<meta name="description" content="A blank page for small children to type on. Every key fills the screen with one big letter.">
+<style>
+  :root {
+    --paper: #ffffff;
+    --ink: #1b2a6b;
+    --select: #cfe0ff;
+    --size: 26vh;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: var(--paper); touch-action: manipulation; }
+  body {
+    font-family: Futura, "Avenir Next", "Arial Rounded MT Bold", sans-serif;
+    font-weight: 700;
+    color: var(--ink);
+    display: flex; flex-direction: column;
+    -webkit-user-select: none; user-select: none;
+  }
+  body.full { cursor: none; }
+
+  #page {
+    flex: 1; min-height: 0;
+    padding: 5vh 5vw;
+    overflow: hidden;
+    font-size: var(--size);
+    line-height: 1.12;
+  }
+  #page span { display: inline-block; white-space: pre; padding: 0 .02em; }
+  #page .gap { width: .4em; }
+  #page .waiting { opacity: 0; }
+  #page.selected span { background: var(--select); }
+  #caret {
+    display: inline-block; width: .045em; height: .78em; margin-left: .06em;
+    background: var(--ink); vertical-align: -.06em; border-radius: .03em;
+    animation: blink 1.1s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* The newest letter, and letters floating away, live above the page. */
+  #sky { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+  #sky span { position: absolute; line-height: 1; white-space: pre; transform-origin: 50% 50%; }
+
+  /* Notes for the grown-up. Only there when the page isn't full screen. */
+  #notes {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px;
+    padding: 14px 5vw; background: var(--paper);
+    font: 500 16px/1.4 "Avenir Next", Avenir, sans-serif;
+  }
+  body.full #notes { display: none; }
+  #notes button, #notes label { font: inherit; color: inherit; cursor: pointer; }
+  #notes button {
+    background: var(--ink); color: #fff; border: 0; border-radius: 8px; padding: 9px 16px;
+  }
+  #notes label { display: inline-flex; align-items: center; gap: 8px; }
+  #notes input { width: 18px; height: 18px; accent-color: var(--ink); }
+  #notes input[type=text] {
+    width: 11em; height: auto; font: inherit; color: inherit; padding: 7px 10px;
+    border: 2px solid #b9c3e6; border-radius: 8px; -webkit-user-select: text; user-select: text;
+  }
+
+  /* Letters to tap, for phones and tablets. */
+  #keys { display: none; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; padding: 0 12px; }
+  #keys button {
+    min-height: 46px; border: 0; border-radius: 10px; background: #eef2ff;
+    font: 700 26px/1 Futura, "Avenir Next", "Arial Rounded MT Bold", sans-serif;
+  }
+  #keys button:active { background: var(--select); }
+  body.touch #keys { display: grid; }
+  body.touch .typing, body.touch:not(.open) #notes label, body:not(.touch) #more { display: none; }
+  body.touch #notes { gap: 10px; padding: 12px; }
+  body.touch #notes button { padding: 10px 12px; }
+  body.touch.full #keys { padding-bottom: 12px; }
+
+  #notes :focus-visible { outline: 3px solid #1f6bef; outline-offset: 3px; }
+
+  @media (prefers-reduced-motion: reduce) { #caret { animation: none; } }
+</style>
+</head>
+<body>
+<div id="page"><i id="caret"></i></div>
+<div id="sky" aria-hidden="true"></div>
+<div id="keys"></div>
+<div id="notes">
+  <button id="go" type="button">Full screen</button>
+  <button id="wipe" type="button">Clear</button>
+  <button id="undo" type="button">Bring back</button>
+  <button id="more" type="button">Settings</button>
+  <label>Names that dance <input id="names" type="text" placeholder="Your child's name" autocomplete="off" spellcheck="false"></label>
+  <label><input id="tunes" type="checkbox"> Play a note for each key</label>
+  <label><input id="voice" type="checkbox"> Say each letter</label>
+  <span class="typing" id="help"></span>
+</div>
+
+<script>
+// Words that make their letters hop when typed. Names added in the box at the
+// bottom of the page join these. They stay in that browser and are never sent anywhere.
+const WORDS = [
+  "MUMMY", "MOMMY", "MAMA", "DADDY", "DADDA", "PAPA", "NANA", "GRANDMA",
+  "GRANDPA", "GRANDAD", "GRANDDAD", "HELLO", "ALACAZAM"
+];
+
+// Every letter keeps its own colour, so a name always looks the same.
+const PAINT = {
+  red: "#e0322e", orange: "#f26b0f", green: "#1e9e4a", teal: "#0a9c9c",
+  blue: "#1f6bef", purple: "#7b3fe4", pink: "#e8348f", navy: "#1b2a6b"
+};
+const COLOURS = {
+  A: "blue", B: "orange", C: "green", D: "red", E: "green", F: "purple", G: "teal",
+  H: "pink", I: "pink", J: "teal", K: "orange", L: "purple", M: "purple", N: "teal",
+  O: "orange", P: "blue", Q: "red", R: "red", S: "blue", T: "teal", U: "orange",
+  V: "green", W: "pink", X: "red", Y: "pink", Z: "blue"
+};
+const SPARE = Object.keys(PAINT);
+
+const $ = id => document.getElementById(id);
+
+// Some browsers block storage. The page works without it.
+const keep = (store, k, v) => { try { store.setItem(k, v); } catch {} };
+const recall = (store, k) => { try { return store.getItem(k); } catch { return null; } };
+const page = $("page"), caret = $("caret"), sky = $("sky");
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+
+let text = [];        // what is on the page: characters, " " and "\n"
+let lastPage = null;  // the page before it was cleared, for ⌘Z
+let settle = null;    // drops the big letter into its place
+
+const colourOf = ch =>
+  PAINT[COLOURS[ch] || SPARE[ch.codePointAt(0) % SPARE.length]];
+
+/* ---------- drawing ---------- */
+
+function add(ch) {
+  let el;
+  if (ch === "\n") {
+    el = document.createElement("br");
+  } else {
+    el = document.createElement("span");
+    if (ch === " ") { el.className = "gap"; el.textContent = " "; }
+    else { el.textContent = ch; el.style.color = colourOf(ch); }
+  }
+  page.insertBefore(el, caret);
+  text.push(ch);
+  return el;
+}
+
+// Letters start huge and shrink together as the page fills up.
+function fit() {
+  for (const size of [26, 22, 18, 15, 12, 10]) {
+    page.style.setProperty("--size", `min(${size}vh, ${size * 1.6}vw)`);
+    if (page.scrollHeight <= page.clientHeight + 1) break;
+  }
+  page.scrollTop = page.scrollHeight;
+}
+
+function save() { keep(sessionStorage, "letters-page", JSON.stringify(text)); }
+
+function redraw(chars) {
+  settle?.();
+  while (caret.previousSibling) caret.previousSibling.remove();
+  text = [];
+  chars.forEach(add);
+  fit(); save();
+}
+
+// Fill the screen with the letter, then let it drop into its place on the page.
+function showBig(ch, slot) {
+  if (calm.matches) return;
+  const big = document.createElement("span");
+  big.textContent = ch;
+  big.style.color = colourOf(ch);
+  big.style.fontSize = "min(88vh, 88vw)";
+  sky.append(big);
+  big.style.left = (innerWidth - big.offsetWidth) / 2 + "px";
+  big.style.top = (innerHeight - big.offsetHeight) / 2 + "px";
+  slot.classList.add("waiting");
+  page.style.opacity = .12;
+  big.animate(
+    [{ transform: "scale(.6)" }, { transform: "scale(1.05)", offset: .7 }, { transform: "scale(1)" }],
+    { duration: 190, easing: "ease-out" });
+
+  let done = false;
+  const drop = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    if (settle === drop) { settle = null; page.style.opacity = 1; }
+    const to = slot.getBoundingClientRect(), from = big.getBoundingClientRect();
+    const x = to.left + to.width / 2 - (from.left + from.width / 2);
+    const y = to.top + to.height / 2 - (from.top + from.height / 2);
+    const scale = parseFloat(getComputedStyle(slot).fontSize) / parseFloat(getComputedStyle(big).fontSize);
+    const land = () => { big.remove(); slot.classList.remove("waiting"); };
+    big.animate(
+      [{ transform: "none" }, { transform: `translate(${x}px, ${y}px) scale(${scale})` }],
+      { duration: 280, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" }
+    ).finished.then(land, land);
+  };
+  const timer = setTimeout(drop, 900);
+  settle = drop;
+}
+
+function hop(count) {
+  const letters = [...page.querySelectorAll("span")].slice(-count);
+  letters.forEach((el, i) => {
+    if (calm.matches) return;
+    el.animate(
+      [{ transform: "none" }, { transform: "translateY(-.28em) rotate(-6deg)" }, { transform: "none" }],
+      { duration: 460, delay: i * 90, iterations: 2, easing: "ease-in-out" });
+  });
+  [0, 2, 4, 7, 9].forEach((n, i) => note(n + 5, i * .09));
+}
+
+/* ---------- clearing ---------- */
+
+// Everything lets go and floats off the top like balloons. The page underneath
+// is blank at once, so you can start typing again straight away.
+function clearPage() {
+  page.classList.remove("selected");
+  if (!text.length) return;
+  settle?.();
+  lastPage = text;
+  const flying = [...page.querySelectorAll("span:not(.gap)")]
+    .map(el => ({ el, box: el.getBoundingClientRect() }))
+    .filter(({ box }) => box.bottom > 0);
+  const size = getComputedStyle(page).fontSize;
+  sky.replaceChildren();
+  if (!calm.matches) {
+    for (const { el, box } of flying) {
+      const b = document.createElement("span");
+      b.textContent = el.textContent;
+      Object.assign(b.style, {
+        color: el.style.color, fontSize: size, lineHeight: box.height + "px",
+        left: box.left + "px", top: box.top + "px"
+      });
+      sky.append(b);
+      const sway = (Math.random() - .5) * 140, turn = (Math.random() - .5) * 50;
+      b.animate(
+        [
+          { transform: "none" },
+          { transform: `translate(${-sway / 2}px, ${-box.bottom * .35}px) rotate(${-turn / 2}deg)`, offset: .45 },
+          { transform: `translate(${sway}px, ${-box.bottom - box.height}px) rotate(${turn}deg)` }
+        ],
+        { duration: 1500 + Math.random() * 700, delay: Math.random() * 350, easing: "ease-in", fill: "both" }
+      ).finished.then(() => b.remove(), () => {});
+    }
+  }
+  [0, 1, 2, 3, 4, 5, 6, 7].forEach((n, i) => note(n + 3, i * .11));
+  redraw([]);
+}
+
+function bringBack() {
+  if (!lastPage) return;
+  const back = lastPage;
+  lastPage = null;
+  redraw([...back, ...text]);
+}
+
+/* ---------- sound ---------- */
+
+let audio;
+const SCALE = [0, 2, 4, 7, 9];   // five notes that always sound good together
+function note(step, wait = 0) {
+  if (!$("tunes").checked) return;
+  audio ??= new AudioContext();
+  audio.resume();
+  const at = audio.currentTime + wait;
+  const semis = SCALE[step % 5] + 12 * Math.floor(step / 5);
+  const osc = audio.createOscillator(), vol = audio.createGain();
+  osc.type = "sine";
+  osc.frequency.value = 261.63 * 2 ** (semis / 12);
+  vol.gain.setValueAtTime(0, at);
+  vol.gain.linearRampToValueAtTime(.16, at + .012);
+  vol.gain.exponentialRampToValueAtTime(.0005, at + .7);
+  osc.connect(vol).connect(audio.destination);
+  osc.start(at); osc.stop(at + .75);
+}
+
+function say(ch) {
+  if (!$("voice").checked || !("speechSynthesis" in window)) return;
+  speechSynthesis.cancel();
+  const words = new SpeechSynthesisUtterance(ch.toLowerCase());
+  words.lang = /^en/i.test(navigator.language) ? navigator.language : "en-GB"; words.rate = .85; words.volume = .7;
+  speechSynthesis.speak(words);
+}
+
+/* ---------- full screen ---------- */
+
+let offered = false;
+async function goFull() {
+  offered = true;
+  try {
+    await document.documentElement.requestFullscreen();
+    // Chrome: hands us ⌘W, ⌘T and friends, so small hands can't close the page.
+    await navigator.keyboard?.lock?.();
+  } catch { /* still works in a window */ }
+}
+document.addEventListener("fullscreenchange", () => {
+  document.body.classList.toggle("full", !!document.fullscreenElement);
+  if (!document.fullscreenElement) navigator.keyboard?.unlock?.();
+});
+addEventListener("resize", fit);
+$("go").onclick = e => { e.currentTarget.blur(); goFull(); };
+$("wipe").onclick = e => { e.currentTarget.blur(); clearPage(); };
+$("more").onclick = () => { document.body.classList.toggle("open"); fit(); };
+$("undo").onclick = e => { e.currentTarget.blur(); bringBack(); };
+
+/* ---------- keys ---------- */
+
+addEventListener("keydown", e => {
+  if (document.activeElement === $("names")) {   // the grown-up is adding a name
+    if (e.key === "Enter") $("names").blur();
+    return;
+  }
+  if (document.body.classList.contains("touch")) {  // a real keyboard: no need for ours
+    document.body.classList.remove("touch"); fit();
+  }
+  const full = !!document.fullscreenElement;
+  const command = e.metaKey || e.ctrlKey;
+  const key = e.key;
+
+  if (command) {
+    const k = key.toLowerCase();
+    if (k === "backspace") { e.preventDefault(); if (!e.repeat) clearPage(); }
+    else if (k === "a") { e.preventDefault(); if (text.length) { settle?.(); page.classList.add("selected"); } }
+    else if (k === "z") {
+      e.preventDefault();
+      if (!e.repeat) bringBack();
+    }
+    else if (full) e.preventDefault();
+    return;
+  }
+
+  // Leave Tab, Space and Return alone while the grown-up is using the notes.
+  if (!full && (key === "Tab" || document.activeElement.closest?.("#notes"))
+      && ["Tab", " ", "Enter"].includes(key)) return;
+  if (key === "Escape") return;
+  if (full || key.length === 1 || key === "Backspace") e.preventDefault();
+  if (e.repeat) return;               // a held-down key counts once
+  if (!full && !offered && [...key].length === 1) goFull();   // the very first key opens it up
+  press(key);
+});
+
+function press(key) {
+  if (key === "Backspace") {
+    if (page.classList.contains("selected")) return clearPage();
+    if (!text.length) return;
+    settle?.();
+    caret.previousSibling.remove();
+    text.pop(); fit(); save();
+    return;
+  }
+
+  page.classList.remove("selected");
+  if (key === "Enter") { settle?.(); add("\n"); fit(); save(); return; }
+  if ([...key].length !== 1) return;  // arrows, function keys and so on
+
+  const ch = key.toUpperCase();
+  settle?.();
+  const slot = add(ch);
+  fit(); save();
+  if (ch === " ") return;
+
+  showBig(ch, slot);
+  note(ch >= "A" && ch <= "Z" ? (ch.charCodeAt(0) - 65) % 13 : ch.codePointAt(0) % 13);
+  say(ch);
+
+  const typed = text.join("");
+  const word = [...names(), ...WORDS].find(w => typed.endsWith(w));
+  if (word) setTimeout(() => {
+    if (text.join("") === typed) { settle?.(); setTimeout(() => hop([...word].length), calm.matches ? 0 : 300); }
+  }, 950);
+}
+
+const names = () => $("names").value.toUpperCase().split(/[,;]+/).map(w => w.trim()).filter(w => w.length > 1);
+
+addEventListener("contextmenu", e => { if (!e.target.closest("#notes")) e.preventDefault(); });
+addEventListener("beforeunload", e => { if (text.length) e.preventDefault(); });
+
+/* ---------- start ---------- */
+
+for (const ch of [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", " ", "Backspace"]) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = { " ": "␣", Backspace: "⌫" }[ch] || ch;
+  b.ariaLabel = { " ": "Space", Backspace: "Rub out" }[ch] || ch;
+  b.style.color = ch.length === 1 && ch !== " " ? colourOf(ch) : PAINT.navy;
+  b.onclick = () => { b.blur(); press(ch); };
+  $("keys").append(b);
+}
+document.body.classList.toggle("touch", matchMedia("(hover: none) and (pointer: coarse)").matches);
+
+$("go").hidden = !document.fullscreenEnabled;   // iPhones have no full screen
+
+const mac = /Mac|iP/.test(navigator.platform);
+$("help").textContent = (mac ? "Clear: ⌘ Delete. Bring back: ⌘ Z." : "Clear: Ctrl Backspace. Bring back: Ctrl Z.")
+  + " Leave full screen: hold Esc.";
+
+for (const [id, start] of [["tunes", true], ["voice", false]]) {
+  const saved = recall(localStorage, "letters-" + id);
+  $(id).checked = saved === null ? start : saved === "on";
+  $(id).onchange = () => keep(localStorage, "letters-" + id, $(id).checked ? "on" : "off");
+}
+$("names").value = recall(localStorage, "letters-names") || "";
+$("names").oninput = () => keep(localStorage, "letters-names", $("names").value);
+redraw(JSON.parse(recall(sessionStorage, "letters-page") || "[]"));
+</script>
+</body>
+</html>
