@@ -52,6 +52,12 @@
     font: 500 16px/1.4 "Avenir Next", Avenir, sans-serif;
   }
   body.full #notes { display: none; }
+  /* A quiet reminder of the way out, in the margin below the letters. */
+  #exit {
+    display: none; position: fixed; right: 16px; bottom: 10px; pointer-events: none;
+    font: 500 13px/1.4 "Avenir Next", Avenir, sans-serif; color: #5f6b99;
+  }
+  body.full:not(.touch) #exit { display: block; }
   #notes button, #notes label { font: inherit; color: inherit; cursor: pointer; }
   #notes button {
     background: var(--ink); color: #fff; border: 0; border-radius: 8px; padding: 9px 16px;
@@ -104,6 +110,7 @@
 <div id="page"><i id="caret"></i></div>
 <div id="sky" aria-hidden="true"></div>
 <div id="keys"></div>
+<div id="exit"></div>
 <div id="notes">
   <button id="go" type="button">Full screen</button>
   <button id="wipe" type="button">Clear</button>
@@ -130,7 +137,8 @@
   <h2>Good to know</h2>
   <ul>
     <li class="typing">Use Chrome in full screen if you can. It stops most shortcuts closing the page by accident. Hold Esc to leave.</li>
-    <li>It's free, with no ads and no sign-up. What your child types, and any names you add, stay in this browser.</li>
+    <li>It's free, with no ads and no sign-up. What your child types, and any names you add, stay in this browser.
+      The one exception: if you turn on <b>Say each letter</b>, some browsers use an online voice.</li>
   </ul>
   <button id="start" type="button">Start typing</button>
 </dialog>
@@ -420,11 +428,40 @@ function note(step, wait = 0) {
   osc.start(at); osc.stop(at + .75);
 }
 
+// One letter at a time. Cutting a letter short to start the next one jams the
+// browser's voice until it is restarted, so while it is talking we only remember
+// the newest letter and say that when it has finished.
+let saying = null, sayNext = null;
+
+// Chrome sometimes picks a voice that sends the letters to Google. Use one that
+// lives on this computer when there is one.
+const ownVoice = lang => {
+  const here = speechSynthesis.getVoices().filter(v => v.localService && v.lang.replace("_", "-") === lang);
+  return here.find(v => v.default) || here.find(v => /^(Daniel|Samantha|Karen)\b/.test(v.name));
+};
+window.speechSynthesis?.getVoices();   // asking once makes Chrome load the list
 function say(ch) {
-  if (!$("voice").checked || !("speechSynthesis" in window)) return;
-  speechSynthesis.cancel();
-  const words = new SpeechSynthesisUtterance(ch.toLowerCase());
+  if (!("speechSynthesis" in window)) return;
+  sayNext = ch;
+  speak();
+}
+function speak() {
+  if (saying || sayNext === null) return;
+  const words = new SpeechSynthesisUtterance(sayNext.toLowerCase());
+  sayNext = null;
+  if (!$("voice").checked) return;
+  saying = words;
   words.lang = /^en/i.test(navigator.language) ? navigator.language : "en-GB"; words.rate = .85; words.volume = .7;
+  const voice = ownVoice(words.lang);
+  if (voice) words.voice = voice;
+  const done = () => {
+    if (saying !== words) return;
+    clearTimeout(stuck);
+    saying = null;
+    speak();
+  };
+  const stuck = setTimeout(() => { speechSynthesis.cancel(); done(); }, 5000);
+  words.onend = words.onerror = done;
   speechSynthesis.speak(words);
 }
 
@@ -443,6 +480,8 @@ document.addEventListener("fullscreenchange", () => {
   document.body.classList.toggle("full", !!document.fullscreenElement);
   if (!document.fullscreenElement) navigator.keyboard?.unlock?.();
 });
+// Chrome wants Esc held, because it hands us the keyboard. Other browsers just want it pressed.
+$("exit").textContent = (navigator.keyboard?.lock ? "Hold" : "Press") + " Esc to leave full screen";
 addEventListener("resize", fit);
 $("go").onclick = e => { e.currentTarget.blur(); goFull(); };
 $("wipe").onclick = e => { e.currentTarget.blur(); clearPage(); };
